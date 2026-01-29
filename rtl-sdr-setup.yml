@@ -1,0 +1,84 @@
+---
+- name: Setup RTL-SDR Remote Access on Raspberry Pi 4
+  hosts: pi4
+  become: yes
+  gather_facts: yes
+  vars:
+    rtl_tcp_port: 1234
+    rtl_tcp_sample_rate: 2048000
+    rtl_tcp_user: "{{ ansible_user | default('ubuntu') }}"
+
+  tasks:
+    - name: Update apt cache
+      apt:
+        update_cache: yes
+        cache_valid_time: 3600
+
+    - name: Install RTL-SDR packages
+      apt:
+        name:
+          - rtl-sdr
+          - librtlsdr-dev
+        state: present
+
+    - name: Create udev rules for RTL-SDR
+      copy:
+        dest: /etc/udev/rules.d/20-rtlsdr.rules
+        content: |
+          SUBSYSTEM=="usb", ATTRS{idVendor}=="0bda", ATTRS{idProduct}=="2838", GROUP="adm", MODE="0666", SYMLINK+="rtl_sdr"
+        mode: '0644'
+      notify: reload udev rules
+
+    - name: Create systemd service for rtl_tcp
+      copy:
+        dest: /etc/systemd/system/rtl-tcp.service
+        content: |
+          [Unit]
+          Description=RTL-TCP Server for SDR Remote Access
+          After=network.target
+
+          [Service]
+          Type=simple
+          ExecStart=/usr/bin/rtl_tcp -a 0.0.0.0 -p {{ rtl_tcp_port }} -s {{ rtl_tcp_sample_rate }}
+          Restart=always
+          RestartSec=10
+          User={{ rtl_tcp_user }}
+
+          [Install]
+          WantedBy=multi-user.target
+        mode: '0644'
+      notify:
+        - reload systemd
+        - restart rtl-tcp
+
+    - name: Enable rtl-tcp service
+      systemd:
+        name: rtl-tcp
+        enabled: yes
+        daemon_reload: yes
+
+    - name: Start rtl-tcp service
+      systemd:
+        name: rtl-tcp
+        state: started
+
+    - name: Allow rtl-tcp port through firewall (if ufw is active)
+      ufw:
+        rule: allow
+        port: "{{ rtl_tcp_port }}"
+        proto: tcp
+      when: ansible_facts.services['ufw.service'] is defined and ansible_facts.services['ufw.service'].state == 'running'
+      ignore_errors: yes
+
+  handlers:
+    - name: reload udev rules
+      shell: udevadm control --reload-rules && udevadm trigger
+
+    - name: reload systemd
+      systemd:
+        daemon_reload: yes
+
+    - name: restart rtl-tcp
+      systemd:
+        name: rtl-tcp
+        state: restarted
